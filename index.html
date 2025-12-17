@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Dreamy Pink Xmas | AI Gesture</title>
+  
+  <!-- 1. 样式库: TailwindCSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- 2. 字体: Playfair Display -->
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+
+  <!-- 3. 核心依赖映射 (Import Maps) -->
+  <!-- 使用 esm.sh CDN 加载 React 19 和 Three.js 生态 -->
+  <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.2.0",
+        "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+        "three": "https://esm.sh/three@0.160.0",
+        "@react-three/fiber": "https://esm.sh/@react-three/fiber@8.15.14?external=react,react-dom,three",
+        "@react-three/drei": "https://esm.sh/@react-three/drei@9.96.1?external=react,react-dom,three,@react-three/fiber",
+        "@react-three/postprocessing": "https://esm.sh/@react-three/postprocessing@2.16.0?external=react,three,@react-three/fiber",
+        "uuid": "https://esm.sh/uuid@9.0.1",
+        "@mediapipe/tasks-vision": "https://esm.sh/@mediapipe/tasks-vision@0.10.9"
+      }
+    }
+  </script>
+
+  <!-- 4. Babel: 让浏览器能直接运行 JSX -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    body { 
+      background-color: #050103; 
+      color: #FFB7C5;
+      font-family: 'Playfair Display', serif;
+      overflow: hidden; 
+      /* iOS Safari 触摸优化 */
+      touch-action: none; 
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    canvas { outline: none; -webkit-tap-highlight-color: transparent; }
+    
+    /* 自定义动画 */
+    @keyframes pulse-glow {
+      0%, 100% { text-shadow: 0 0 10px #FF69B4, 0 0 20px #FF1493; }
+      50% { text-shadow: 0 0 20px #FF69B4, 0 0 40px #FF1493; }
+    }
+    .animate-glow { animation: pulse-glow 3s infinite; }
+  </style>
+</head>
+<body>
+
+  <div id="root" class="w-full h-screen"></div>
+
+  <!-- 5. 核心应用逻辑 -->
+  <script type="text/babel" data-type="module">
+    import React, { useState, useRef, useMemo, useEffect, Suspense } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import * as THREE from 'three';
+    import { Canvas, useFrame, useThree } from '@react-three/fiber';
+    import { Environment, Float, Image, ContactShadows, Stars } from '@react-three/drei';
+    import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
+    import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
+
+    // --- 配置参数 ---
+    // 为了 iPad 性能，粒子数设为 4500 (若卡顿可调低)
+    const PARTICLE_COUNT = 4500; 
+    const RIBBON_COUNT = 600;
+    const COLORS = ['#FFB7C5', '#FF69B4', '#FF1493', '#FFFFFF'];
+    
+    // --- 数学工具函数 ---
+    
+    // 生成随机球面点 (爆炸状态)
+    const randomSpherePoint = (r) => {
+      const u = Math.random();
+      const v = Math.random();
+      const theta = 2 * Math.PI * u;
+      const phi = Math.acos(2 * v - 1);
+      const x = r * Math.sin(phi) * Math.cos(theta);
+      const y = r * Math.sin(phi) * Math.sin(theta);
+      const z = r * Math.cos(phi);
+      return new THREE.Vector3(x, y, z);
+    };
+
+    // 生成圆锥体螺旋点 (圣诞树状态)
+    const treePoint = (i, total) => {
+      const progress = i / total;
+      const height = 14; 
+      const y = progress * height - (height / 2); // -7 到 7
+      
+      // 底部宽，顶部窄
+      const radius = (1 - progress) * 5 + 0.2; 
+      
+      // 螺旋角度
+      const angle = progress * Math.PI * 30; 
+      
+      // 加一点随机扰动让树看起来自然
+      const x = Math.cos(angle) * radius + (Math.random() - 0.5) * 0.5;
+      const z = Math.sin(angle) * radius + (Math.random() - 0.5) * 0.5;
+      
+      return new THREE.Vector3(x, y, z);
+    };
+
+    // 生成丝带螺旋
+    const ribbonPoint = (i, total) => {
+      const t = i / total;
+      const y = t * 15 - 7.5;
+      const r = (1 - t) * 6 + 0.5;
+      const angle = t * Math.PI * 6; // 3圈
+      return new THREE.Vector3(Math.cos(angle) * r, y, Math.sin(angle) * r);
+    };
+
+    // --- 组件: 3D 场景内容 ---
+    function Scene({ mode, rotationRef }) {
+      const groupRef = useRef();
+      const leavesMesh = useRef();
+      const ribbonMesh = useRef();
+      
+      // 预计算位置数据 (避免每帧重复计算)
+      const { leavesData, ribbonData } = useMemo(() => {
+        // 树叶/装饰
+        const lData = new Array(PARTICLE_COUNT).fill(0).map((_, i) => ({
+          treePos: treePoint(i, PARTICLE_COUNT),
+          explodePos: randomSpherePoint(12), // 爆炸半径
+          scale: Math.random() * 0.15 + 0.05,
+          color: new THREE.Color(COLORS[Math.floor(Math.random() * COLORS.length)])
+        }));
+        
+        // 丝带
+        const rData = new Array(RIBBON_COUNT).fill(0).map((_, i) => ({
+          treePos: ribbonPoint(i, RIBBON_COUNT),
+          explodePos: randomSpherePoint(15),
+          scale: Math.random() * 0.1 + 0.05
+        }));
+        
+        return { leavesData: lData, ribbonData: rData };
+      }, []);
+
+      // 临时对象，用于矩阵运算，避免 GC
+      const dummy = useMemo(() => new THREE.Object3D(), []);
+      const tempVec = useMemo(() => new THREE.Vector3(), []);
+      
+      // 插值因子 (0 = Tree, 1 = Explode)
+      const lerpFactor = useRef(0);
+
+      // 初始化颜色
+      useEffect(() => {
+        if (leavesMesh.current) {
+          leavesData.forEach((d, i) => leavesMesh.current.setColorAt(i, d.color));
+          leavesMesh.current.instanceColor.needsUpdate = true;
+        }
+      }, []);
+
+      useFrame((state, delta) => {
+        // 1. 整体旋转 (Lerp 手势控制 + 自转)
+        if (groupRef.current) {
+           const autoRot = state.clock.getElapsedTime() * 0.05;
+           // 手势输入的 x 范围是 -1 到 1
+           const targetY = autoRot + (rotationRef.current.x * 2); 
+           groupRef.current.rotation.y = THREE.MathUtils.lerp(groupRef.current.rotation.y, targetY, 0.05);
+           groupRef.current.rotation.x = THREE.MathUtils.lerp(groupRef.current.rotation.x, rotationRef.current.y * 0.5, 0.05);
+        }
+
+        // 2. 状态插值计算
+        // 目标值: Tree=0, Explode=1 (Photo模式下我们暂时让它保持 Tree 但稍微散开一点)
+        let targetFactor = 0;
+        if (mode === 'EXPLODE') targetFactor = 1;
+        if (mode === 'PHOTO') targetFactor = 0.2; // 稍微散开
+        
+        // 平滑过渡
+        lerpFactor.current = THREE.MathUtils.lerp(lerpFactor.current, targetFactor, delta * 2);
+        
+        // 3. 更新树叶粒子
+        if (leavesMesh.current) {
+          leavesData.forEach((data, i) => {
+            // 位置插值
+            tempVec.lerpVectors(data.treePos, data.explodePos, lerpFactor.current);
+            
+            // Photo 模式特殊处理：中间挖空
+            if (mode === 'PHOTO') {
+                const dist = Math.sqrt(tempVec.x*tempVec.x + tempVec.z*tempVec.z);
+                if (Math.abs(tempVec.y) < 3 && dist < 2) {
+                   tempVec.x *= 2.5; // 推开中间的粒子
+                   tempVec.z *= 2.5;
+                }
+            }
+
+            dummy.position.copy(tempVec);
+            
+            // 简单的自转动效
+            dummy.rotation.set(
+              Math.sin(state.clock.elapsedTime + i) * 0.5,
+              Math.cos(state.clock.elapsedTime + i) * 0.5,
+              0
+            );
+            
+            dummy.scale.setScalar(data.scale);
+            dummy.updateMatrix();
+            leavesMesh.current.setMatrixAt(i, dummy.matrix);
+          });
+          leavesMesh.current.instanceMatrix.needsUpdate = true;
+        }
+
+        // 4. 更新丝带粒子
+        if (ribbonMesh.current) {
+          ribbonData.forEach((data, i) => {
+             tempVec.lerpVectors(data.treePos, data.explodePos, lerpFactor.current);
+             dummy.position.copy(tempVec);
+             dummy.scale.setScalar(data.scale);
+             dummy.lookAt(0, tempVec.y, 0); // 让丝带朝向中心
+             dummy.updateMatrix();
+             ribbonMesh.current.setMatrixAt(i, dummy.matrix);
+          });
+          ribbonMesh.current.instanceMatrix.needsUpdate = true;
+        }
+      });
+
+      return (
+        <group ref={groupRef}>
+          {/* 灯光系统 */}
+          <ambientLight intensity={0.2} />
+          <spotLight 
+            position={[10, 20, 10]} 
+            angle={0.3} 
+            penumbra={1} 
+            intensity={20} 
+            color="#FF1493" 
+            castShadow 
+          />
+          {/* 边缘光模拟 */}
+          <pointLight position={[-10, 0, -10]} intensity={10} color="#00ffff" distance={20} />
+          <pointLight position={[0, -10, 0]} intensity={5} color="#FF69B4" distance={10} />
+
+          {/* 1. 树叶 (八面体) */}
+          <instancedMesh ref={leavesMesh} args={[null, null, PARTICLE_COUNT]}>
+            <octahedronGeometry args={[1, 0]} />
+            <meshStandardMaterial 
+              roughness={0.2} 
+              metalness={0.8} 
+              flatShading={false}
+            />
+          </instancedMesh>
+
+          {/* 2. 丝带 (四面体) */}
+          <instancedMesh ref={ribbonMesh} args={[null, null, RIBBON_COUNT]}>
+            <tetrahedronGeometry args={[0.8, 0]} />
+            <meshStandardMaterial 
+              color="white" 
+              emissive="white" 
+              emissiveIntensity={2} 
+              toneMapped={false} 
+            />
+          </instancedMesh>
+
+          {/* 3. 树顶星 */}
+          <Float speed={2} rotationIntensity={0.5} floatIntensity={0.5}>
+            <mesh position={[0, 7.8, 0]}>
+              <icosahedronGeometry args={[0.6, 0]} />
+              <meshBasicMaterial color="#FFF" toneMapped={false} />
+              <pointLight intensity={10} distance={8} color="#FFD700" />
+            </mesh>
+            {/* 光晕贴图模拟 (用简单的Sprite) */}
+            <mesh position={[0, 7.8, 0]} scale={[1.2, 1.2, 1.2]}>
+               <dodecahedronGeometry args={[0.6, 0]} />
+               <meshBasicMaterial color="#FFD700" transparent opacity={0.3} toneMapped={false} />
+            </mesh>
+          </Float>
+
+          {/* 4. 照片 (仅在 PHOTO 模式显现) */}
+          <group visible={mode === 'PHOTO'}>
+             <Image 
+               // 这是一个示例图片 URL，你可以换成自己的
+               url="https://images.unsplash.com/photo-1543589077-47d81606c1bf?q=80&w=1000&auto=format&fit=crop" 
+               position={[0, 0, 0]} 
+               scale={[6, 4, 1]}
+               transparent
+               opacity={mode === 'PHOTO' ? 1 : 0} 
+               toneMapped={false} // 让照片亮一点
+             />
+             <mesh position={[0,0,-0.1]} scale={[6.2, 4.2, 1]}>
+               <planeGeometry />
+               <meshBasicMaterial color="#FF69B4" />
+             </mesh>
+          </group>
+
+          <ContactShadows opacity={0.6} scale={20} blur={2.5} far={5} color="#FF1493" />
+        </group>
+      );
+    }
+
+    // --- 组件: MediaPipe 手势识别 ---
+    function GestureController({ setMode, rotationRef, enabled }) {
+      const videoRef = useRef(null);
+      const canvasRef = useRef(null);
+      const [status, setStatus] = useState("Initializing AI...");
+
+      useEffect(() => {
+        if (!enabled) return;
+
+        let handLandmarker = null;
+        let animationId = null;
+
+        const startWebcam = async () => {
+          try {
+            // 1. 加载 WASM
+            const vision = await FilesetResolver.forVisionTasks(
+              "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm"
+            );
+            // 2. 加载模型
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+              baseOptions: {
+                modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+                delegate: "GPU"
+              },
+              runningMode: "VIDEO",
+              numHands: 1
+            });
+            
+            setStatus("Starting Camera...");
+            // 3. 打开摄像头
+            const stream = await navigator.mediaDevices.getUserMedia({ 
+              video: { facingMode: "user", width: 480, height: 360 } 
+            });
+            
+            if (videoRef.current) {
+              videoRef.current.srcObject = stream;
+              videoRef.current.addEventListener("loadeddata", predict);
+            }
+            setStatus("AI Active");
+          } catch (error) {
+            console.error(error);
+            setStatus("Camera Error: Check HTTPS");
+          }
+        };
+
+        const predict = () => {
+          if (!handLandmarker || !videoRef.current) return;
+          
+          let nowInMs = Date.now();
+          // 检测
+          if(videoRef.current.videoWidth > 0) {
+              const results = handLandmarker.detectForVideo(videoRef.current, nowInMs);
+              processResults(results);
+          }
+          animationId = requestAnimationFrame(predict);
+        };
+
+        const processResults = (results) => {
+          const canvas = canvasRef.current;
+          const ctx = canvas?.getContext('2d');
+          if (!ctx || !canvas) return;
+
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+          if (results.landmarks && results.landmarks.length > 0) {
+            const lm = results.landmarks[0]; // 第一只手
+            
+            // 关键点: 8(食指尖), 4(拇指尖), 0(手腕)
+            const indexTip = lm[8];
+            const thumbTip = lm[4];
+            const wrist = lm[0];
+            const middleTip = lm[12];
+            const ringTip = lm[16];
+            const pinkyTip = lm[20];
+
+            // 绘制光标 (镜像)
+            const x = (1 - indexTip.x) * canvas.width;
+            const y = indexTip.y * canvas.height;
+            
+            ctx.beginPath();
+            ctx.arc(x, y, 8, 0, 2 * Math.PI);
+            ctx.fillStyle = "#FF69B4";
+            ctx.fill();
+
+            // --- 手势逻辑 ---
+            
+            // 1. Pinch (捏合) -> PHOTO
+            const pinchDist = Math.hypot(indexTip.x - thumbTip.x, indexTip.y - thumbTip.y);
+            
+            // 2. Fist (握拳) -> TREE
+            // 计算所有指尖到手腕的平均距离
+            const avgDistToWrist = (
+               Math.hypot(indexTip.x - wrist.x, indexTip.y - wrist.y) +
+               Math.hypot(middleTip.x - wrist.x, middleTip.y - wrist.y) +
+               Math.hypot(ringTip.x - wrist.x, ringTip.y - wrist.y) +
+               Math.hypot(pinkyTip.x - wrist.x, pinkyTip.y - wrist.y)
+            ) / 4;
+
+            // 阈值 (根据实际体验微调)
+            if (pinchDist < 0.05) {
+               setMode('PHOTO');
+               ctx.strokeStyle = "white"; ctx.lineWidth = 3;
+               ctx.strokeRect(x-15, y-15, 30, 30);
+            } else if (avgDistToWrist < 0.15) { // 握拳比较紧
+               setMode('TREE');
+               ctx.fillStyle = "cyan"; ctx.fill();
+            } else {
+               // 张开手 -> EXPLODE
+               // 只有在非捏合状态才切换
+               setMode(prev => prev === 'PHOTO' ? 'PHOTO' : 'EXPLODE');
+
+               // 3. Rotation Control (仅在张手时)
+               // x: 0(左) -> 1(右). 镜像后: 1(左) -> 0(右)
+               const handX = 1 - indexTip.x; 
+               // 中心是 0.5. 偏移量: -0.5 到 0.5
+               if (rotationRef.current) {
+                  rotationRef.current.x = (handX - 0.5) * 3; // 灵敏度因子
+                  rotationRef.current.y = (indexTip.y - 0.5) * 2;
+               }
+            }
+          }
+        };
+
+        startWebcam();
+        
+        return () => {
+          if (videoRef.current?.srcObject) {
+            videoRef.current.srcObject.getTracks().forEach(track => track.stop());
+          }
+          cancelAnimationFrame(animationId);
+        };
+      }, [enabled]);
+
+      if (!enabled) return null;
+
+      return (
+        <div className="fixed bottom-4 right-4 w-40 h-32 z-50 rounded-xl overflow-hidden border-2 border-pink-500 bg-black/80 shadow-[0_0_20px_#FF69B4]">
+           <video ref={videoRef} className="hidden" playsInline muted autoPlay />
+           <canvas ref={canvasRef} width={320} height={240} className="w-full h-full transform scale-x-[-1]" />
+           <div className="absolute bottom-1 w-full text-center text-[10px] text-white bg-black/50">{status}</div>
+        </div>
+      );
+    }
+
+    // --- 主入口 UI ---
+    function App() {
+      const [started, setStarted] = useState(false);
+      const [gestureEnabled, setGestureEnabled] = useState(false);
+      const [mode, setMode] = useState('TREE'); // TREE, EXPLODE, PHOTO
+      
+      // 引用音频
+      const audioRef = useRef(null);
+      // 引用旋转 (跨组件通讯)
+      const rotationRef = useRef({ x: 0, y: 0 });
+
+      const handleStart = (withGesture) => {
+        setStarted(true);
+        if (withGesture) setGestureEnabled(true);
+        
+        // 播放音频 (这里使用外部链接的EXO钢琴版或类似替代，因为不能本地读取MP3)
+        // 实际开发中替换为你的 '/music/bgm.mp3'
+        if(audioRef.current) {
+            audioRef.current.volume = 0.6;
+            audioRef.current.play().catch(e => console.log("Audio requires touch"));
+        }
+      };
+
+      return (
+        <>
+           {/* 背景音乐 */}
+           <audio ref={audioRef} loop src="https://cdn.pixabay.com/download/audio/2022/11/22/audio_febc508520.mp3?filename=christmas-magic-127357.mp3" />
+
+           {/* Canvas 层 */}
+           <Canvas 
+             shadows 
+             camera={{ position: [0, 0, 14], fov: 45 }} 
+             dpr={[1, 2]} // 限制像素比，优化 iPad 电量
+             gl={{ antialias: false, toneMapping: THREE.ReinhardToneMapping, toneMappingExposure: 1.5 }}
+           >
+             <Suspense fallback={null}>
+               <Scene mode={mode} rotationRef={rotationRef} />
+               
+               {/* 后期处理: Bloom + Vignette */}
+               <EffectComposer disableNormalPass>
+                 <Bloom luminanceThreshold={1} mipmapBlur intensity={1.5} radius={0.5} />
+                 <Vignette eskil={false} offset={0.1} darkness={1.1} />
+               </EffectComposer>
+             </Suspense>
+           </Canvas>
+
+           {/* UI 层 */}
+           <div className="absolute inset-0 pointer-events-none z-10 flex flex-col justify-between p-8">
+              
+              {/* Header */}
+              <div className="flex justify-between items-start">
+                 <div>
+                   <h1 className="text-4xl md:text-6xl font-bold text-transparent bg-clip-text bg-gradient-to-b from-pink-200 to-pink-600 drop-shadow-[0_0_10px_rgba(255,105,180,0.8)] animate-glow">
+                     DREAMY XMAS
+                   </h1>
+                   {started && <p className="text-pink-400 font-mono text-xs mt-2">CURRENT MODE: {mode}</p>}
+                 </div>
+                 
+                 {started && (
+                   <button 
+                     className="pointer-events-auto text-2xl opacity-70 hover:opacity-100 transition"
+                     onClick={() => audioRef.current.paused ? audioRef.current.play() : audioRef.current.pause()}
+                   >
+                     🎵
+                   </button>
+                 )}
+              </div>
+
+              {/* Start Screen */}
+              {!started && (
+                <div className="absolute inset-0 bg-black/80 backdrop-blur-md flex flex-col items-center justify-center pointer-events-auto z-50">
+                   <div className="flex flex-col gap-6 items-center">
+                      <p className="text-pink-200/60 text-sm tracking-widest mb-4">HEADPHONES RECOMMENDED</p>
+                      
+                      <button 
+                        onClick={() => handleStart(false)}
+                        className="w-64 py-4 rounded-full border border-pink-600 text-pink-100 hover:bg-pink-900/50 transition tracking-widest"
+                      >
+                        ENTER (TOUCH)
+                      </button>
+                      
+                      <button 
+                        onClick={() => handleStart(true)}
+                        className="w-64 py-4 rounded-full bg-gradient-to-r from-pink-600 to-purple-600 text-white font-bold shadow-[0_0_25px_#FF1493] hover:scale-105 transition tracking-widest"
+                      >
+                        ENABLE CAMERA (AI)
+                      </button>
+                   </div>
+                   <div className="mt-12 text-center text-gray-500 text-xs max-w-md">
+                     <p>Powered by React 19 & MediaPipe.</p>
+                     <p>Please allow camera access for hand tracking.</p>
+                   </div>
+                </div>
+              )}
+
+              {/* Footer / Instructions */}
+              {started && (
+                <div className="text-center pointer-events-auto" onClick={() => !gestureEnabled && setMode(m => m === 'TREE' ? 'EXPLODE' : 'TREE')}>
+                   {!gestureEnabled ? (
+                      <p className="text-pink-300/50 text-sm animate-pulse">TAP SCREEN TO SWITCH MODES</p>
+                   ) : (
+                      <div className="inline-block bg-black/40 backdrop-blur px-4 py-2 rounded-lg border border-pink-500/30 text-xs text-pink-200 space-x-4">
+                        <span>✊ FIST = TREE</span>
+                        <span>🖐 OPEN = EXPLODE</span>
+                        <span>👌 PINCH = MEMORY</span>
+                      </div>
+                   )}
+                </div>
+              )}
+           </div>
+
+           {/* 手势控制器 (仅在启用时渲染) */}
+           <GestureController enabled={gestureEnabled} setMode={setMode} rotationRef={rotationRef} />
+        </>
+      );
+    }
+
+    const root = createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
